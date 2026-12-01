@@ -172,3 +172,69 @@ async def test_el_refresco_es_cada_10_segundos_de_simulacion(simulador) -> None:
     assert max(1, round(REFRESCO_S / simulador._intervalo)) == 3
     simulador._intervalo = 20
     assert max(1, round(REFRESCO_S / simulador._intervalo)) == 1  # con ciclos largos se relee en cada ciclo
+
+
+# ---------- recuperación: la BD no respondía al arrancar (entrega en vivo) ----------
+
+
+async def test_si_la_bd_no_responde_al_arrancar_el_simulador_reintenta_solo(repos, base, monkeypatch) -> None:
+    import asyncio
+
+    from herramientas import simulador_gps
+
+    monkeypatch.setattr(simulador_gps, "REINTENTO_PREPARAR_S", 0.01)
+    cont = construir_contenedor(Configuracion(_env_file=None, modo_demo=True), repos, RelojSimulado(base))
+    sim = cont.servicios.simulador
+    sim._intervalo = 0.01
+    original = repos.simulacion.busetas_activas
+
+    async def caida():
+        raise RuntimeError("PoolTimeout")
+
+    repos.simulacion.busetas_activas = caida
+    await sim.iniciar()  # no lanza: la API arranca igual
+    assert not sim.preparado and sim.estado()["busetas"] == []
+    repos.simulacion.busetas_activas = original  # la BD vuelve
+    await asyncio.sleep(0.1)
+    await sim.detener()
+    assert sim.preparado and {b["numero_lateral"] for b in sim.estado()["busetas"]} >= {"1544", "2683"}
+    assert dobles.BUSETA_1544 in repos.seguimiento.guardadas
+
+
+async def test_activar_gps_relee_las_busetas_si_el_simulador_no_las_tenia(simulador, repos, base) -> None:
+    simulador._busetas = {}  # lo que veía el panel: «No hay busetas que coincidan con el escenario»
+    await simulador.aplicar({"tipo": "activar_gps_empresa", "empresa_id": dobles.EMPRESA_SERVITURISMO, "activo": True})
+    await _ciclos(simulador, base, 1)
+    assert dobles.BUSETA_2683 in repos.seguimiento.guardadas
+
+
+async def test_el_gps_activado_vale_para_busetas_de_la_empresa_que_llegan_despues(simulador, repos, base) -> None:
+    await simulador.aplicar({"tipo": "activar_gps_empresa", "empresa_id": dobles.EMPRESA_SERVITURISMO, "activo": True})
+    repos.simulacion.busetas_nuevas.append({"buseta_id": uuid4(), "numero_lateral": "2676",
+                                            "empresa_id": dobles.EMPRESA_SERVITURISMO,
+                                            "empresa_nombre": "Serviturismo"})
+    await simulador.cargar()
+    fila = next(b for b in simulador.estado()["busetas"] if b["numero_lateral"] == "2676")
+    assert fila["emitiendo"] is True
+
+
+async def test_con_la_bd_caida_el_escenario_explica_que_pasa(repos, base) -> None:
+    from nucleo.errores import ErrorServicioExterno
+
+    cont = construir_contenedor(Configuracion(_env_file=None, modo_demo=True), repos, RelojSimulado(base))
+    sim = cont.servicios.simulador
+
+    async def caida():
+        raise RuntimeError("PoolTimeout")
+
+    repos.simulacion.busetas_activas = caida
+    with pytest.raises(ErrorServicioExterno):
+        await sim.aplicar({"tipo": "activar_gps_empresa", "empresa_id": dobles.EMPRESA_SERVITURISMO, "activo": True})
+
+
+async def test_al_cambiar_de_dia_asegura_el_rodamiento_del_dia_nuevo(simulador, repos, base) -> None:
+    simulador._fecha_rodamientos = (LUNES_MEDIODIA - timedelta(days=1)).date()
+    base.fijar(LUNES_MEDIODIA)
+    await simulador._nuevo_dia()
+    await simulador._nuevo_dia()  # una sola vez por día
+    assert repos.simulacion.rodamientos_asegurados == [LUNES_MEDIODIA.date()]

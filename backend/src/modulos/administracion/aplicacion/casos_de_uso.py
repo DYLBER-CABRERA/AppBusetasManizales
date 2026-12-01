@@ -68,7 +68,7 @@ class _PanelDemo:
 
 class ConsultarEstadoDemo(_PanelDemo):
     async def __call__(self, identidad: Identidad | None) -> dict[str, Any]:
-        return self._disponible(identidad).estado()
+        return await self._disponible(identidad).estado_detallado()
 
 
 class EjecutarEscenarioDemo(_PanelDemo):
@@ -87,4 +87,4 @@ class EjecutarEscenarioDemo(_PanelDemo):
             texto = escenario.get("hora")
             escenario = {**escenario, "hora": time.fromisoformat(texto) if texto else None}
         await simulador.aplicar(escenario)
-        return simulador.estado()
+        return await simulador.estado_detallado()

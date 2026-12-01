@@ -7,7 +7,7 @@ Es idempotente: si ya existe un rodamiento no anulado de la empresa para esa fec
 from __future__ import annotations
 
 import json
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -22,6 +22,32 @@ class RepositorioSimulacionSql:
     def __init__(self, pool: AsyncConnectionPool, ruta_datos: Path = DATOS_JSON) -> None:
         self._pool = pool
         self._ruta_datos = ruta_datos
+
+    async def turnos_vigentes(self, instante: datetime) -> list[dict[str, Any]]:
+        """Turno publicado vigente de cada buseta en `instante` (misma regla que `turno_vigente`), con conductor, ruta y
+        placa. Solo lo usa el panel de demo (rol administrador): el conductor no viaja por los canales públicos."""
+        async with self._pool.connection() as conexion:
+            cursor = await conexion.execute(
+                """select distinct on (b.id) e.nombre as empresa, b.numero_lateral, b.placa, c.nombre as conductor,
+                          ru.nombre as ruta, s.codigo_publico, to_char(t.hora_salida, 'HH24:MI') as hora_salida,
+                          to_char(t.hora_fin_estimada, 'HH24:MI') as hora_fin
+                   from turno t
+                   join rodamiento r on r.id = t.rodamiento_id
+                   join buseta b on b.id = t.buseta_id
+                   join empresa e on e.id = b.empresa_id
+                   join servicio_ruta s on s.id = t.servicio_ruta_id
+                   join ruta ru on ru.id = s.ruta_id
+                   left join conductor c on c.id = t.conductor_id
+                   where r.estado = 'publicado' and t.estado = 'programado'
+                     and r.fecha = (%s::timestamptz at time zone 'America/Bogota')::date
+                     and (%s::timestamptz at time zone 'America/Bogota') between (r.fecha + t.hora_salida)
+                         and (r.fecha + coalesce(t.hora_fin_estimada, t.hora_salida)
+                              + case when t.hora_fin_estimada is null
+                                     then make_interval(mins => coalesce(s.duracion_estandar_min, 120)) else interval '0' end)
+                   order by b.id, t.hora_salida desc""",
+                (instante, instante),
+            )
+            return await cursor.fetchall()
 
     async def busetas_activas(self) -> list[dict[str, Any]]:
         async with self._pool.connection() as conexion:
