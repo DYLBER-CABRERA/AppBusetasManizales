@@ -547,6 +547,10 @@ class SimulacionEnMemoria:
     async def limpiar_posiciones(self) -> None:
         await self._seguimiento.limpiar_posiciones()
 
+    async def turnos_vigentes(self, instante: Any) -> list[dict[str, Any]]:
+        return [{"empresa": "Sideral", "numero_lateral": "1544", "placa": "WXY123", "conductor": "Carlos R.",
+                 "ruta": "La Enea", "codigo_publico": "39", "hora_salida": "05:00", "hora_fin": "23:00"}]
+
 
 
 class OperacionEnMemoria:

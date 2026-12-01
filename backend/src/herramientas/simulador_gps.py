@@ -13,12 +13,12 @@ import logging
 import math
 import random
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Protocol
 from uuid import UUID
 
 from modulos.seguimiento import PosicionEntrante
-from nucleo.errores import ErrorNoEncontrado
+from nucleo.errores import ErrorNoEncontrado, ErrorServicioExterno
 from nucleo.parametros import PuertoParametros
 from nucleo.reloj import RelojSimulado
 
@@ -33,6 +33,8 @@ EMPRESAS_SIN_GPS_POR_DEFECTO = frozenset({"serviturismo"})
 # Cada cuántos segundos el simulador vuelve a leer las busetas activas y los trazados (rutas y busetas creadas con el servidor ya
 # arrancado). Los turnos NO se cachean: `turno_vigente` se consulta en cada ciclo.
 REFRESCO_S = 10.0
+# Si la BD no respondía al arrancar, cada cuántos segundos se reintenta preparar el simulador (antes se quedaba apagado).
+REINTENTO_PREPARAR_S = 5.0
 
 
 def haversine_m(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -94,6 +96,10 @@ class RepositorioSimulacion(Protocol):
 
     async def asegurar_rodamientos_demo(self, hoy: Any) -> list[str]: ...
 
+    async def turnos_vigentes(self, instante: datetime) -> list[dict[str, Any]]:
+        """empresa, numero_lateral, placa, conductor, ruta, codigo_publico, hora_salida, hora_fin del turno vigente."""
+        ...
+
     async def limpiar_posiciones(self) -> None: ...
 
 
@@ -139,18 +145,49 @@ class SimuladorGps:
         self._tarea: asyncio.Task[None] | None = None
         self._ultimo_ciclo: datetime | None = None
         self._ciclos = 0
+        self._preparado = False
+        self._fecha_rodamientos: date | None = None  # día para el que ya se aseguró el rodamiento de demo
+        self._gps_empresa: dict[UUID, bool] = {}  # «Activar GPS de la empresa» vale también para busetas leídas después
 
     # ---------- ciclo de vida ----------
 
     async def iniciar(self) -> None:
+        """Prepara el simulador y arranca su tarea. Si la BD no responde, la API arranca igual y la tarea reintenta preparar
+        cada `REINTENTO_PREPARAR_S` hasta lograrlo (no hace falta reiniciar el servidor)."""
+        await self._intentar_preparar()
+        self._tarea = asyncio.create_task(self._bucle(), name="simulador-gps")
+
+    @property
+    def preparado(self) -> bool:
+        return self._preparado
+
+    async def _asegurar_rodamientos(self, hoy: date) -> None:
+        for nota in await self._repo.asegurar_rodamientos_demo(hoy):
+            registro.info("Demo: %s", nota)
+        self._fecha_rodamientos = hoy
+
+    async def _intentar_preparar(self) -> bool:
         try:
-            for nota in await self._repo.asegurar_rodamientos_demo(self._reloj.ahora().date()):
-                registro.info("Demo: %s", nota)
+            await self._asegurar_rodamientos(self._reloj.ahora().date())
             await self.cargar()
         except Exception as exc:  # noqa: BLE001 - la API debe arrancar aunque la BD no responda
-            registro.error("No se pudo preparar el simulador (%s)", type(exc).__name__)
+            registro.error(
+                "No se pudo preparar el simulador (%s); se reintenta en %.0f s", type(exc).__name__, REINTENTO_PREPARAR_S
+            )
+            return False
+        self._preparado = True
+        registro.info("Simulador listo: %d busetas activas", len(self._busetas))
+        return True
+
+    async def _nuevo_dia(self) -> None:
+        """Al cambiar de día (medianoche) asegura el rodamiento de demo del día nuevo; nunca pisa uno que ya exista."""
+        hoy = self._reloj.ahora().date()
+        if self._fecha_rodamientos == hoy:
             return
-        self._tarea = asyncio.create_task(self._bucle(), name="simulador-gps")
+        try:
+            await self._asegurar_rodamientos(hoy)
+        except Exception as exc:  # noqa: BLE001 - se vuelve a intentar en el siguiente ciclo
+            registro.warning("No se pudo asegurar el rodamiento de demo de %s (%s)", hoy, type(exc).__name__)
 
     async def detener(self) -> None:
         if self._tarea is not None:
@@ -166,7 +203,9 @@ class SimuladorGps:
             llave = (fila["empresa_id"], fila["numero_lateral"])
             actuales[llave] = self._busetas.get(llave) or BusetaSim(
                 fila["numero_lateral"], fila["empresa_id"], fila["empresa_nombre"],
-                emitiendo=fila["empresa_nombre"].lower() not in EMPRESAS_SIN_GPS_POR_DEFECTO,
+                emitiendo=self._gps_empresa.get(
+                    fila["empresa_id"], fila["empresa_nombre"].lower() not in EMPRESAS_SIN_GPS_POR_DEFECTO
+                ),
             )
         self._busetas = actuales
 
@@ -178,7 +217,12 @@ class SimuladorGps:
 
     async def _bucle(self) -> None:
         while True:
+            if not self._preparado:
+                await asyncio.sleep(REINTENTO_PREPARAR_S)
+                await self._intentar_preparar()
+                continue
             try:
+                await self._nuevo_dia()
                 await self.ciclo()
             except asyncio.CancelledError:
                 raise
@@ -251,27 +295,48 @@ class SimuladorGps:
 
     # ---------- escenarios del panel de demo ----------
 
-    def _objetivo(self, escenario: dict[str, Any]) -> list[BusetaSim]:
+    def _coinciden(self, escenario: dict[str, Any]) -> list[BusetaSim]:
         numero, empresa_id = escenario.get("numero_lateral"), escenario.get("empresa_id")
-        elegidas = [
+        return [
             b for b in self._busetas.values()
             if (numero is None or b.numero_lateral == numero) and (empresa_id is None or b.empresa_id == empresa_id)
         ]
+
+    async def _objetivo(self, escenario: dict[str, Any]) -> list[BusetaSim]:
+        """Busetas del escenario. Si no hay ninguna, primero relee las busetas activas (una buseta nueva o un simulador recién
+        recuperado no esperan al refresco) y, si sigue sin haber, explica por qué."""
+        elegidas = self._coinciden(escenario)
+        if elegidas:
+            return elegidas
+        if not self._preparado and not await self._intentar_preparar():
+            raise ErrorServicioExterno(
+                "El simulador todavía no arranca porque la base de datos no responde. Se reintenta solo; prueba en unos segundos."
+            )
+        try:
+            await self.cargar()
+        except Exception as exc:  # noqa: BLE001
+            raise ErrorServicioExterno("No se pudieron leer las busetas: la base de datos no responde. Prueba de nuevo.") from exc
+        elegidas = self._coinciden(escenario)
         if not elegidas:
-            raise ErrorNoEncontrado("No hay busetas que coincidan con el escenario.")
+            numero = escenario.get("numero_lateral")
+            if numero is not None:
+                raise ErrorNoEncontrado(f"La buseta {numero} no existe o no está activa.")
+            raise ErrorNoEncontrado("Esa empresa no tiene busetas activas. Regístralas en el panel del jefe de operaciones.")
         return elegidas
 
     async def aplicar(self, escenario: dict[str, Any]) -> None:
         tipo = escenario["tipo"]
         if tipo in ("perder_senal", "restaurar_senal"):
-            for b in self._objetivo(escenario):
+            for b in await self._objetivo(escenario):
                 b.emitiendo = tipo == "restaurar_senal"
         elif tipo == "activar_gps_empresa":
-            for b in self._objetivo({"empresa_id": escenario["empresa_id"]}):
-                b.emitiendo = bool(escenario["activo"])
+            activo = bool(escenario["activo"])
+            for b in await self._objetivo({"empresa_id": escenario["empresa_id"]}):
+                b.emitiendo = activo
+            self._gps_empresa[escenario["empresa_id"]] = activo  # también para busetas que se agreguen después
         elif tipo == "desvio":
             hasta = self._reloj.ahora() + timedelta(seconds=escenario["duracion_s"])
-            for b in self._objetivo({"numero_lateral": escenario["numero_lateral"]}):
+            for b in await self._objetivo({"numero_lateral": escenario["numero_lateral"]}):
                 b.desvio_hasta = hasta
         elif tipo == "acelerar":
             self._factor = float(escenario["factor"])
@@ -289,6 +354,22 @@ class SimuladorGps:
         await self._repo.limpiar_posiciones()
         for b in self._busetas.values():
             b.ultima_posicion = None
+
+    async def estado_detallado(self) -> dict[str, Any]:
+        """`estado()` más el turno vigente de cada buseta (ruta, conductor, placa, horario) para el panel de demo.
+        Si la BD no responde, devuelve el estado sin detalle (el panel sigue funcionando)."""
+        estado = self.estado()
+        try:
+            filas = await self._repo.turnos_vigentes(self._reloj.ahora())
+        except Exception as exc:  # noqa: BLE001
+            registro.warning("No se pudo leer el detalle de los turnos (%s)", type(exc).__name__)
+            return estado
+        por_buseta = {(f["empresa"], f["numero_lateral"]): f for f in filas}
+        for b in estado["busetas"]:
+            f = por_buseta.get((b["empresa"], b["numero_lateral"]))
+            if f is not None:
+                b.update({k: f[k] for k in ("ruta", "codigo_publico", "conductor", "placa", "hora_salida", "hora_fin")})
+        return estado
 
     def estado(self) -> dict[str, Any]:
         return {

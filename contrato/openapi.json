@@ -467,6 +467,29 @@
       },
       "BusetaDemo": {
         "properties": {
+          "codigoPublico": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codigopublico"
+          },
+          "conductor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Solo en el panel de demo (rol administrador)",
+            "title": "Conductor"
+          },
           "emitiendo": {
             "title": "Emitiendo",
             "type": "boolean"
@@ -475,9 +498,56 @@
             "title": "Empresa",
             "type": "string"
           },
+          "horaFin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "HH:MM; null si el turno no la tiene",
+            "title": "Horafin"
+          },
+          "horaSalida": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "HH:MM del turno vigente",
+            "title": "Horasalida"
+          },
           "numeroLateral": {
             "title": "Numerolateral",
             "type": "string"
+          },
+          "placa": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Placa"
+          },
+          "ruta": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Ruta del turno vigente; null fuera de turno",
+            "title": "Ruta"
           },
           "ultimaPosicion": {
             "anyOf": [

@@ -12,6 +12,7 @@ import {
 import { ErrorApi } from "@/lib/errores";
 import { haceTexto, horaBogota } from "@/lib/fechas";
 import { MapaDemo } from "./MapaDemo";
+import { claveDetalle } from "./MapaDemoInterno";
 
 const boton = "min-h-11 rounded border border-verde px-4 font-semibold text-verde hover:bg-fondo disabled:opacity-50";
 const botonPrimario = "min-h-11 rounded bg-verde px-4 font-semibold text-white hover:bg-verde-oscuro disabled:opacity-50";
@@ -88,6 +89,7 @@ export function PantallaDemo() {
   const idDeEmpresa = (nombre: string) => empresas.data?.find((e) => e.nombre === nombre)?.id;
   const servi = empresas.data?.find((e) => e.nombre === "Serviturismo");
   const enMapa = vivo.busetas;
+  const detalles = new Map((estado.data?.busetas ?? []).map((b) => [claveDetalle(b.empresa, b.numeroLateral), b]));
   const ocupado = escenario.isPending;
 
   return (
@@ -120,7 +122,10 @@ export function PantallaDemo() {
         {rutas.isError ? (
           <BannerError mensaje={rutas.error.message} onReintentar={() => rutas.refetch()} />
         ) : (
-          <MapaDemo busetas={enMapa} />
+          <>
+            <MapaDemo busetas={enMapa} detalles={detalles} />
+            <p className="mt-1 text-xs">Pasa el puntero (o toca) una buseta para ver su ruta, conductor, turno y velocidad.</p>
+          </>
         )}
         {enMapa.length === 0 && !rutas.isError ? (
           <p className="mt-2 text-sm">No hay busetas en servicio en este momento. Revisa la hora simulada o reinicia la simulación.</p>

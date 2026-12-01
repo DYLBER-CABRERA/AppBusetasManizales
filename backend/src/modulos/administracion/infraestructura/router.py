@@ -169,6 +169,12 @@ class BusetaDemo(EsquemaBase):
     empresa: str
     emitiendo: bool
     ultima_posicion: datetime | None = None
+    ruta: str | None = Field(default=None, description="Ruta del turno vigente; null fuera de turno")
+    codigo_publico: str | None = None
+    conductor: str | None = Field(default=None, description="Solo en el panel de demo (rol administrador)")
+    placa: str | None = None
+    hora_salida: str | None = Field(default=None, description="HH:MM del turno vigente")
+    hora_fin: str | None = Field(default=None, description="HH:MM; null si el turno no la tiene")
 
 
 class EstadoDemo(EsquemaBase):

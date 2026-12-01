@@ -404,3 +404,22 @@ def test_yo_incluye_nombre_apellido_y_celular(cliente: TestClient, repos: Reposi
     completo = cliente.get("/api/v1/yo", headers=_con("tok-pasajera")).json()
     assert (completo["nombre"], completo["apellido"], completo["celular"]) == ("Ana", "Pérez", "3001234567")
     assert completo["rol"] == "pasajero" and completo["empresaId"] is None
+
+
+def test_estado_demo_trae_el_turno_vigente_de_cada_buseta(cliente: TestClient) -> None:
+    """Para el detalle al pasar el puntero en el mapa del panel: ruta, conductor, placa y horario (solo administrador)."""
+    r = cliente.get("/api/v1/demo/estado", headers=_con("tok-admin"))
+    assert r.status_code == 200
+    filas = {b["numeroLateral"]: b for b in r.json()["busetas"]}
+    assert filas["1544"]["conductor"] == "Carlos R." and filas["1544"]["ruta"] == "La Enea"
+    assert filas["1544"]["horaSalida"] == "05:00" and filas["1544"]["placa"] == "WXY123"
+    assert filas["2683"]["conductor"] is None  # sin turno vigente: sin detalle
+
+
+async def test_estado_detallado_sin_bd_devuelve_el_estado_basico(simulador, repos: Repositorios) -> None:
+    async def caida(instante):
+        raise RuntimeError("PoolTimeout")
+
+    repos.simulacion.turnos_vigentes = caida
+    estado = await simulador.estado_detallado()
+    assert estado["busetas"] and all("conductor" not in b for b in estado["busetas"])

@@ -1145,12 +1145,36 @@ export interface components {
         };
         /** BusetaDemo */
         BusetaDemo: {
+            /** Codigopublico */
+            codigoPublico?: string | null;
+            /**
+             * Conductor
+             * @description Solo en el panel de demo (rol administrador)
+             */
+            conductor?: string | null;
             /** Emitiendo */
             emitiendo: boolean;
             /** Empresa */
             empresa: string;
+            /**
+             * Horafin
+             * @description HH:MM; null si el turno no la tiene
+             */
+            horaFin?: string | null;
+            /**
+             * Horasalida
+             * @description HH:MM del turno vigente
+             */
+            horaSalida?: string | null;
             /** Numerolateral */
             numeroLateral: string;
+            /** Placa */
+            placa?: string | null;
+            /**
+             * Ruta
+             * @description Ruta del turno vigente; null fuera de turno
+             */
+            ruta?: string | null;
             /** Ultimaposicion */
             ultimaPosicion?: string | null;
         };

@@ -30,6 +30,10 @@ class PuertoSimulador(Protocol):
 
     def estado(self) -> dict[str, Any]: ...
 
+    async def estado_detallado(self) -> dict[str, Any]:
+        """estado() con el turno vigente de cada buseta (ruta, conductor, placa, horario)."""
+        ...
+
 
 class PuertoAltaUsuarios(Protocol):
     async def crear_usuario(self, correo: str, contrasena: str, nombre: str | None) -> UUID:
